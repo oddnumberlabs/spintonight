@@ -56,9 +56,12 @@ class Element {
   setCustomValidity(value){this.invalidMessage=value;}
   reportValidity(){}
 }
+const arcCalls=[];
 function makeContext(){
-  return {font:'',measureText:text=>({width:Array.from(text).length*17}),
-    clearRect(){},save(){},restore(){},translate(){},beginPath(){},arc(){},
+  // Records segment arcs (radius r-5 = 373) so tests can recover the wheel rotation per draw.
+  return {font:'',globalAlpha:1,measureText:text=>({width:Array.from(text).length*17}),
+    clearRect(){arcCalls.push('frame');},save(){},restore(){},translate(){},beginPath(){},
+    arc(x,y,r,a,b){if(r===373)arcCalls.push([a,b]);},
     fill(){},stroke(){},moveTo(){},closePath(){},rotate(){},fillText(){}};
 }
 function app({reduced=true}={}) {
@@ -100,8 +103,30 @@ function add(name,budget='',duration='',setting=''){
   e['new-activity'].value=name;e['add-budget'].value=budget;e['add-duration'].value=duration;e['add-setting'].value=setting;
   e.addform.onsubmit({preventDefault(){}});
 }
+// Runs queued animation frames (16ms apart) and timers until the app is idle.
+let clock=0;
+function settle(frameMs=16){
+  for(let guard=0;guard<5000;guard++){
+    if(session.frames.length){clock+=frameMs;session.frames.shift()(clock);continue;}
+    const next=[...session.timers.entries()].sort((a,b)=>a[1].delay-b[1].delay)[0];
+    if(!next)break;session.timers.delete(next[0]);next[1].fn();
+  }
+}
 function spin(){
+  const single=count()===1;
   e.spin.focus();e.spin.onclick();
+  if(single){
+    // One eligible activity: "Pick this activity" selects it straight away, as in v1.2.1.
+    assert.equal(e.spin.getAttribute('aria-disabled'),'false');
+  }else{
+    // Reduce Motion (the default in this model): immediate "Choosing…" feedback, no rotation, timed reveal.
+    assert.equal(e['spin-label'].textContent,'Choosing…');assert.equal(e['result-title'].textContent,'Choosing…');
+    assert.equal(e.spin.getAttribute('aria-disabled'),'true');
+    assert([...session.timers.values()].some(x=>x.delay===900),'Reduce Motion reveal waits 900ms');
+  }
+  arcCalls.length=0;settle();
+  const segmentStarts=arcCalls.filter(x=>x!=='frame').map(x=>x[0].toFixed(9));
+  assert(new Set(segmentStarts.filter((x,i)=>i%activeNames().length===0)).size<=1,'Reduce Motion must not rotate the wheel');
   assert.equal(e['dock-title'].textContent,e['result-title'].textContent);
   assert.equal(e['dock-winner'].hidden,false);
   assert.equal(focused,e.spin);
@@ -128,6 +153,12 @@ assert.equal(e['wheel-empty'].hidden,false);
 filter('budget','');filter('duration','hour');assert.deepEqual(activeNames(),['Custom no budget']);
 spin();assert.equal(e['result-title'].textContent,'Custom no budget');assert(e['dock-details'].textContent.includes('30–60 min'));
 e['clear-filters'].onclick();assert.equal(count(),4);assert.equal(e['dock-winner'].hidden,true);
+// Reduce Motion with several items: Choosing… then a non-rotating reveal; a second press is ignored.
+{const historyLength=stored().history.length;e.spin.focus();e.spin.onclick();e.spin.onclick();
+ assert.equal(e['spin-label'].textContent,'Choosing…');settle();
+ assert.equal(stored().history.length,historyLength+1,'Only one spin is recorded');
+ assert(e.result.classes.has('winner'));assert.equal(e.confetti.children.length,0,'No confetti under Reduce Motion');
+ assert.equal(e['dock-title'].textContent,e['result-title'].textContent);assert.equal(focused,e.spin);}
 // Input feedback, duplicate prevention and Unicode-safe limit.
 add('   ');assert(e['form-feedback'].textContent.includes('Enter an activity name'));
 add('Custom activity','free','short','outdoor');assert.equal(count(),5);
@@ -177,7 +208,25 @@ assert.equal(stored().theme,'light');assert(findRow('Updated custom'));
 e.spin.focus();const historyBefore=stored().history.length;e.spin.onclick();
 assert.equal(e.spin.getAttribute('aria-disabled'),'true');assert.equal(focused,e.spin);
 assert(e['add-budget'].disabled);e.spin.onclick();
-for(let time=0;session.frames.length&&time<=3600;time+=100){session.frames.shift()(time);}
+assert.equal(e['spin-label'].textContent,'Spinning…');assert.equal(e['result-title'].textContent,'Spinning…');
+// Animated spin at a simulated 30 fps: 4.5s duration, steady motion, lands on the announced winner.
+arcCalls.length=0;let frameTimes=[];
+for(let time=0,guard=0;session.frames.length&&guard<400;guard++,time+=1000/30){frameTimes.push(time);session.frames.shift()(time);}
+assert(frameTimes.at(-1)>=4500&&frameTimes.at(-1)<4540,'Spin lasts 4.5s at 30fps, got '+frameTimes.at(-1));
+{
+  const n=activeNames().length,step=2*Math.PI/n,TOP=-Math.PI/2;
+  const firstArcs=[];let take=false;
+  for(const x of arcCalls){if(x==='frame'){take=true;continue;}if(take){firstArcs.push(x[0]);take=false;}}
+  const rotations=firstArcs.map(a=>a-TOP+.5*step);
+  // finish() normalises the rotation to 0–2π, so compare frames modulo a full turn.
+  const wrap=x=>{const t=2*Math.PI;return ((x+Math.PI)%t+t)%t-Math.PI;};
+  const steps=rotations.slice(1).map((r,i)=>wrap(r-rotations[i]));
+  assert(steps.every(x=>x>=-1e-9),'Wheel never turns backwards');
+  assert(Math.max(...steps)<=step*.5,'At 30fps no frame moves more than half a segment: '+Math.max(...steps).toFixed(3));
+  const finalRotation=((rotations.at(-1)%(2*Math.PI))+2*Math.PI)%(2*Math.PI);
+  const under=(Math.round(-finalRotation/step)%n+n)%n;
+  assert.equal(activeNames()[under],e['result-title'].textContent,'Segment under the pointer is the announced winner');
+}
 assert.equal(e.spin.getAttribute('aria-disabled'),'false');assert.equal(focused,e.spin);
 assert(e.result.classes.has('winner'));assert.equal(stored().history.length,Math.min(historyBefore+1,8));
 assert.equal(e.confetti.children.length,36);assert(activeNames().includes(e['dock-title'].textContent));
@@ -191,4 +240,4 @@ for(let n=1;n<=12;n++) for(let chosen=0;chosen<n;chosen++){
     assert.equal(selected,chosen);
   }
 }
-console.log('PASS: migration, storage backup, filters, name validation, editing, inline persistent Undo, duplicate restore prevention, category restore, mobile winner text, focus, preferences, history, animated lock and landing math.');
+console.log('PASS: migration, storage backup, filters, name validation, editing, inline persistent Undo, duplicate restore prevention, category restore, mobile winner text, focus, preferences, history, animated lock, 30 fps landing accuracy, Reduce Motion reveal and duplicate-press guard.');

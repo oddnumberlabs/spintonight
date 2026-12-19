@@ -1,11 +1,15 @@
 {
   "name": "spintonight",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "private": true,
   "description": "SpinTonight by OddNumber Labs — standalone browser app and regression tests",
   "scripts": {
-    "test": "node tests/model.test.cjs",
-    "test:browser": "node tests/browser.test.cjs"
+    "test": "node tests/model.test.cjs && node tests/animation.test.cjs",
+    "test:browser": "node tests/browser.test.cjs",
+    "test:animation": "node tests/browser-animation.test.cjs chromium",
+    "test:animation:webkit": "node tests/browser-animation.test.cjs webkit",
+    "test:webkitgtk": "node tests/webkitgtk.test.cjs",
+    "test:all": "npm test && npm run test:browser && npm run test:animation"
   },
   "devDependencies": {
     "playwright": "^1.62.1"

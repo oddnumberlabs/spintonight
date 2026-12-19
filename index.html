@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#171917">
-<title>SpinTonight v1.2.1 — OddNumber Labs</title>
+<title>SpinTonight v1.2.2 — OddNumber Labs</title>
 <script>
 try {
  const saved=JSON.parse(localStorage.getItem('oddnumberlabs.spintonight')||localStorage.getItem('oddnumberlabs.spintonight.v1.1')||localStorage.getItem('oddnumberlabs.spintonight.v1')||'null');
@@ -45,7 +45,7 @@ canvas{width:100%;height:100%;display:block}
 .pointer::before{content:"";position:absolute;width:8px;height:8px;top:5px;left:10px;border-radius:50%;background:var(--lime)}
 .center-icon{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:15%;aspect-ratio:1;border-radius:50%;background:#1d211a;display:grid;place-items:center;box-shadow:0 0 0 4px #fffef9,0 4px 7px #151b1a26;color:#d4f478;font-size:clamp(16px,3vw,32px);font-weight:bold}
 .spinbtn{display:flex;justify-content:center;align-items:center;gap:11px;width:100%;border:1px solid #b9d65e;border-radius:14px;background:var(--lime);min-height:57px;font-size:17px;font-weight:800;color:#222b13;box-shadow:0 3px 0 #a6c74d;transition:background .15s,transform .15s}
-.spinbtn:not(:disabled):hover{background:#e0fa96;transform:translateY(-1px)}
+@media(hover:hover){.spinbtn:not(:disabled):hover{background:#e0fa96;transform:translateY(-1px)}}
 .spinbtn:not(:disabled):active{transform:translateY(2px);box-shadow:0 1px 0 #a6c74d}
 .spinbtn span{font-size:23px;font-weight:400}
 .result{min-height:75px;margin-top:16px;padding:13px 14px;display:flex;align-items:center;gap:12px;border-radius:13px;background:#f0f2e9;border:1px solid #e4e7da}
@@ -230,6 +230,13 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
  .editor-fields,.add-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
  .itemname small{font-size:12px}
 }
+/* V1.2.2: spin feedback that works on touch screens, including iOS Safari. */
+.spinbtn{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.spinbtn.is-pressed:not([aria-disabled=true]){background:#e0fa96;transform:translateY(2px);box-shadow:0 1px 0 #a6c74d}
+.spinbtn.is-spinning[aria-disabled=true],.spin-dock .spinbtn.is-spinning[aria-disabled=true]{opacity:1;background:var(--lime);color:#222b13;border-color:#b9d65e;box-shadow:none;transform:none;cursor:progress}
+.spinbtn.is-spinning span{display:inline-block}
+@keyframes spin-icon{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:no-preference){.spinbtn.is-spinning span{animation:spin-icon .9s linear infinite}}
 </style>
 </head>
 <body>
@@ -297,7 +304,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 </div>
 </div>
 </main>
-<footer><span>Made by <b>OddNumber Labs</b> · v1.2.1</span><span>Think beyond the ordinary.</span></footer>
+<footer><span>Made by <b>OddNumber Labs</b> · v1.2.2</span><span>Think beyond the ordinary.</span></footer>
 <script>
 window.addEventListener('error',function(e){
  const error=document.getElementById('startup-error');
@@ -407,6 +414,7 @@ function save(){
 save();
 
 let spinning=false,rotation=0,editing=-1,confettiTimer=null,winnerIndex=-1,pendingUndo=null;
+let spinEntries=null,spinLabel='Spinning…',highlightAlpha=1,revealToken=0;
 const undoNotice=$('undo-toast'),undoButton=$('undo-delete'),undoDismiss=$('undo-dismiss'),undoMessage=$('undo-message');
 let editButtons=[],removeButtons=[];
 const items=()=>state.lists[state.mode];
@@ -456,10 +464,14 @@ function layoutWheelLabels(entries,size,maxWidth){
  wheelLabelCache={signature,lines:all};
  return all;
 }
+// V1.2.2: measure the wheel's displayed size only when layout changes, never per animation frame.
+let wheelDisplayWidth=0;
+function measureWheel(){wheelDisplayWidth=$('wheel').getBoundingClientRect().width||385;}
 function draw(){
- const w=$('wheel').width,c=w/2,r=c-12,entries=eligible(),n=entries.length,step=n?TAU/n:0;
+ const w=$('wheel').width,c=w/2,r=c-12,entries=spinEntries||eligible(),n=entries.length,step=n?TAU/n:0;
  const dark=state.theme==='dark';
- const displayWidth=$('wheel').getBoundingClientRect().width||385,size=Math.max(n>9?28:30,Math.ceil(12*w/displayWidth)),maxWidth=r*.60;
+ if(!wheelDisplayWidth)measureWheel();
+ const displayWidth=wheelDisplayWidth,size=Math.max(n>9?28:30,Math.ceil(12*w/displayWidth)),maxWidth=r*.60;
  const layouts=layoutWheelLabels(entries,size,maxWidth);
  ctx.clearRect(0,0,w,w);
  ctx.save();ctx.translate(c,c);
@@ -477,10 +489,12 @@ function draw(){
   ctx.restore();
  }
  const winningPosition=entries.findIndex(x=>x.index===winnerIndex);
- if(winningPosition>=0&&!spinning){
+ if(winningPosition>=0&&!spinning&&highlightAlpha>0){
   const a=TOP+rotation+(winningPosition-.5)*step;
+  ctx.globalAlpha=highlightAlpha;
   ctx.beginPath();ctx.arc(0,0,r-9,a+.012,a+step-.012);
   ctx.strokeStyle=dark?'#ffffff':'#53642c';ctx.lineWidth=9;ctx.stroke();
+  ctx.globalAlpha=1;
  }
  ctx.restore();
 }
@@ -582,7 +596,9 @@ function renderActivities(){
  $('spin').setAttribute('aria-disabled',String(locked||active.length===0));
  undoButton.disabled=locked;undoDismiss.disabled=locked;
  $('filter-toggle').disabled=locked;
- $('spin-label').textContent=spinning?'Spinning…':active.length===1?'Pick this activity':'Spin the wheel';
+ $('spin-label').textContent=spinning?spinLabel:active.length===1?'Pick this activity':'Spin the wheel';
+ $('spin').classList.toggle('is-spinning',spinning);
+ if(spinning)$('spin').classList.toggle('is-pressed',false);
  $('new-activity').placeholder=items().length>=MAX_ITEMS?MAX_ITEMS+' activities maximum':'Add your own activity…';
  $('helper').textContent=!storageAvailable?'Changes are active, but this browser could not save them.':items().length>=MAX_ITEMS?'Remove an activity to make room for another.':'Cost and time are estimates. Unset details are excluded only when their filter is active.';
 }
@@ -706,34 +722,133 @@ function celebrate(){
  confettiTimer=setTimeout(clearConfetti,1600);
 }
 
+// V1.2.2 spin motion: ease in, hold a moderate speed, then ease out over 4.5 seconds.
+// The wheel always turns 2 full turns plus the distance to the chosen segment (2–3 turns),
+// so the fastest frame moves at most about half of the narrowest (12-item) segment at 30 fps.
+const SPIN_MS=4500,SPIN_ACCEL_MS=600,SPIN_CRUISE_END_MS=2000,SPIN_FULL_TURNS=2,SPIN_MAX_FRAME_MS=50;
+const SPIN_DECEL_MS=SPIN_MS-SPIN_CRUISE_END_MS;
+const SPIN_PROFILE_LENGTH=SPIN_ACCEL_MS/2+(SPIN_CRUISE_END_MS-SPIN_ACCEL_MS)+SPIN_DECEL_MS/3;
+function spinProgress(ms){
+ if(ms<=0)return 0;if(ms>=SPIN_MS)return 1;
+ let distance;
+ if(ms<SPIN_ACCEL_MS){const x=ms/SPIN_ACCEL_MS;distance=SPIN_ACCEL_MS*(x*x*x-x*x*x*x/2);}
+ else if(ms<SPIN_CRUISE_END_MS)distance=SPIN_ACCEL_MS/2+(ms-SPIN_ACCEL_MS);
+ else{const u=(ms-SPIN_CRUISE_END_MS)/SPIN_DECEL_MS;distance=SPIN_ACCEL_MS/2+(SPIN_CRUISE_END_MS-SPIN_ACCEL_MS)+SPIN_DECEL_MS*(1-Math.pow(1-u,3))/3;}
+ return distance/SPIN_PROFILE_LENGTH;
+}
+const REVEAL_WAIT_MS=900,REVEAL_FADE_MS=300;
+// Bring the wheel into view before it moves when a spin starts from the fixed mobile dock.
+function wheelView(){
+ const box=$('wheelbox').getBoundingClientRect(),vh=window.innerHeight;
+ if(!box||!Number.isFinite(box.top)||!Number.isFinite(box.bottom)||!box.height||!vh)return null;
+ const dock=$('spin-dock'),fixed=typeof getComputedStyle==='function'&&getComputedStyle(dock).position==='fixed';
+ const limit=fixed?dock.getBoundingClientRect().top:vh;
+ const visible=Math.max(0,Math.min(box.bottom,limit)-Math.max(box.top,0));
+ // The pointer sits 12px above the wheel box and is about 23px tall.
+ return {box,limit,ratio:visible/box.height,pointerVisible:box.top-12>=0&&box.top+11<=limit};
+}
+// Where the page should scroll so the pointer and wheel show above the dock, or null when no scroll is needed or possible.
+function wheelScrollTarget(){
+ const view=wheelView();
+ if(!view||(view.pointerVisible&&view.ratio>=.75))return null;
+ const {box,limit}=view,room=limit-8;
+ // Centre the wheel in the space above the dock when it fits; otherwise keep the pointer in view.
+ const desiredTop=box.height+28<=room?Math.max(20,(room-box.height)/2+8):20;
+ const maxY=Math.max(0,document.documentElement.scrollHeight-window.innerHeight);
+ const targetY=Math.min(maxY,Math.max(0,window.scrollY+box.top-desiredTop));
+ return Math.abs(targetY-window.scrollY)<2?null:targetY;
+}
+// Instant scroll that ignores the page's smooth scroll-behavior.
+function jumpTo(y){
+ const root=document.documentElement,previous=root.style.scrollBehavior;
+ root.style.scrollBehavior='auto';window.scrollTo(0,y);root.style.scrollBehavior=previous;
+}
+function bringWheelIntoView(reduced,done){
+ if(typeof window.scrollTo!=='function'){done();return;}
+ const targetY=wheelScrollTarget();
+ if(targetY===null){done();return;}
+ const startY=window.scrollY;let finished=false,timer=null;
+ // Checked immediately before the wheel turns: if smooth scrolling stopped short, was interrupted
+ // or never ran, jump straight to the wheel so it is always in view when the spin starts.
+ const settle=()=>{
+  if(finished)return;finished=true;clearTimeout(timer);window.removeEventListener('scrollend',onScrollEnd);
+  const remaining=wheelScrollTarget();if(remaining!==null)jumpTo(remaining);
+  done();
+ };
+ // A scrollend can be left over from an earlier scroll; ignore it unless this scroll has moved the page.
+ const onScrollEnd=()=>{if(Math.abs(window.scrollY-startY)>=2)settle();};
+ window.addEventListener('scrollend',onScrollEnd);
+ timer=setTimeout(settle,reduced?150:900);
+ const startedAt=Date.now();
+ // If smooth scrolling has not moved the page after 250ms, it is not going to: stop waiting.
+ const check=()=>{if(finished)return;const y=window.scrollY;
+  if(Math.abs(y-targetY)<2||(Math.abs(y-startY)<2&&Date.now()-startedAt>250))settle();else requestAnimationFrame(check);};
+ if(reduced)jumpTo(targetY);else window.scrollTo({top:targetY,behavior:'smooth'});
+ requestAnimationFrame(check);
+}
 $('spin').onclick=()=>{
  const entries=eligible();if(spinning||editing>=0||!entries.length)return;
- clearConfetti();unlockSound();winnerIndex=-1;spinning=true;renderActivities();renderHistory();
- message('Here we go…','The wheel is choosing for you.','↻');
- const n=entries.length,step=TAU/n,start=rotation;
+ const reduced=motionReduced(),token=++revealToken;
+ clearConfetti();unlockSound();winnerIndex=-1;highlightAlpha=1;spinning=true;spinEntries=entries;
+ spinLabel=reduced?'Choosing…':'Spinning…';
+ renderActivities();renderHistory();
+ message(spinLabel,reduced?'Picking an activity for you.':'The wheel is choosing for you.','↻');
+ const n=entries.length,step=TAU/n;
  // Every eligible activity has equal probability. Land safely inside the chosen segment.
  const chosen=Math.floor(Math.random()*n),offset=(Math.random()-.5)*step*.65;
  const target=(((-chosen*step+offset)%TAU)+TAU)%TAU;
- const current=((start%TAU)+TAU)%TAU;
- const delta=TAU*5+(target-current+TAU)%TAU,duration=motionReduced()||n===1?0:3500;
- let startTime=null,lastTick=-Infinity,lastSegment=-1;
  function finish(){
-  rotation=target;spinning=false;winnerIndex=entries[chosen].index;const activity=entries[chosen].activity;
+  rotation=target;spinning=false;spinEntries=null;winnerIndex=entries[chosen].index;const activity=entries[chosen].activity;
   state.history.unshift({name:activity.name,time:Date.now()});state.history=state.history.slice(0,HISTORY_LIMIT);save();render();
   message(activity.name,'Tonight’s pick! Spin again if you change your mind.','✦',true,activity);
   winSound();celebrate();if(document.activeElement===document.body||document.activeElement===$('spin'))focusElement($('spin'));
  }
- function frame(time){
-  if(startTime===null)startTime=time;const t=Math.min((time-startTime)/duration,1);
-  rotation=start+delta*(1-Math.pow(1-t,4));draw();
-  const segment=Math.floor(rotation/step+.5);
-  if(segment!==lastSegment&&time-lastTick>65){tone(420,.06,.027);lastTick=time;lastSegment=segment;}
-  if(t<1)requestAnimationFrame(frame);else finish();
+ // Reduce Motion: no rotation. Show "Choosing…", then set the wheel and fade in the winner outline.
+ function reveal(){
+  setTimeout(()=>{
+   if(token!==revealToken)return;
+   highlightAlpha=0;finish();
+   let fadeStart=null;
+   const fade=time=>{
+    if(token!==revealToken||spinning)return;
+    if(fadeStart===null)fadeStart=time;
+    highlightAlpha=Math.min(1,(time-fadeStart)/REVEAL_FADE_MS);draw();
+    if(highlightAlpha<1)requestAnimationFrame(fade);
+   };
+   requestAnimationFrame(fade);
+  },REVEAL_WAIT_MS);
  }
- if(duration===0)finish();else requestAnimationFrame(frame);
+ function animate(){
+  const start=rotation,current=((start%TAU)+TAU)%TAU;
+  // Whole turns never change where the wheel lands, so fairness is unaffected.
+  const delta=TAU*SPIN_FULL_TURNS+(target-current+TAU)%TAU;
+  // Elapsed time grows by at most SPIN_MAX_FRAME_MS per frame, so a stalled or late frame slows the wheel instead of making it jump.
+  let lastTime=null,elapsed=0,lastTick=-Infinity,lastSegment=Math.floor(start/step+.5);
+  function frame(time){
+   if(lastTime!==null)elapsed+=Math.min(Math.max(time-lastTime,0),SPIN_MAX_FRAME_MS);lastTime=time;
+   rotation=start+delta*spinProgress(elapsed);draw();
+   const segment=Math.floor(rotation/step+.5);
+   if(segment!==lastSegment&&time-lastTick>65){tone(420,.06,.027);lastTick=time;lastSegment=segment;}
+   if(elapsed<SPIN_MS)requestAnimationFrame(frame);else finish();
+  }
+  requestAnimationFrame(frame);
+ }
+ bringWheelIntoView(reduced,()=>{
+  if(token!==revealToken)return;
+  if(n===1)finish();else if(reduced)reveal();else animate();
+ });
 };
-window.addEventListener('resize',()=>{draw();updateDockSpace();});
-if(typeof ResizeObserver==='function')new ResizeObserver(updateDockSpace).observe($('spin-dock'));
+// Press feedback for touch screens. A touch listener also lets iOS Safari apply :active.
+const spinButton=$('spin');
+const setPressed=on=>spinButton.classList.toggle('is-pressed',on&&!spinning&&spinButton.getAttribute('aria-disabled')!=='true');
+spinButton.onpointerdown=()=>setPressed(true);
+spinButton.onpointerup=spinButton.onpointercancel=spinButton.onpointerleave=()=>setPressed(false);
+if(typeof spinButton.addEventListener==='function')spinButton.addEventListener('touchstart',()=>{},{passive:true});
+window.addEventListener('resize',()=>{measureWheel();draw();updateDockSpace();});
+if(typeof ResizeObserver==='function'){
+ new ResizeObserver(updateDockSpace).observe($('spin-dock'));
+ new ResizeObserver(()=>{measureWheel();if(!spinning)draw();}).observe($('wheel'));
+}
 resetWheel();render();
 })();
 </script>
